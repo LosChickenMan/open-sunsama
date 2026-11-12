@@ -1,0 +1,79 @@
+python3 - <<'PY'
+from pathlib import Path
+
+patches = {
+    "apps/web/src/components/settings/icloud-connect-dialog.tsx": [
+        ('import { Loader2, ExternalLink, Cloud } from "lucide-react";',
+         'import { Loader2, Cloud } from "lucide-react";'),
+        ('<DialogTitle>Connect iCloud Calendar</DialogTitle>',
+         '<DialogTitle>Connect CalDAV Calendar</DialogTitle>'),
+        ('Enter your Apple ID and app-specific password',
+         'Enter the username and password for your CalDAV server'),
+        ('Apple ID email is required',
+         'CalDAV username is required'),
+        ('<Label htmlFor="icloud-email">Apple ID Email</Label>',
+         '<Label htmlFor="icloud-email">CalDAV Username</Label>'),
+        ('type="email"', 'type="text"'),
+        ('placeholder="your@icloud.com"', 'placeholder="radicale"'),
+        ('autoComplete="email"', 'autoComplete="username"'),
+        ('<Label htmlFor="icloud-password">App-Specific Password</Label>',
+         '<Label htmlFor="icloud-password">CalDAV Password</Label>'),
+        ('''<p className="text-xs text-muted-foreground">
+              You need an app-specific password from Apple.{" "}
+              <a
+                href="https://support.apple.com/en-us/102654"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 text-primary hover:underline"
+              >
+                Learn how to create one
+                <ExternalLink className="h-3 w-3" />
+              </a>
+            </p>''',
+         '''<p className="text-xs text-muted-foreground">
+              Enter the password configured for this CalDAV user.
+            </p>'''),
+        ('Leave empty to use the default iCloud CalDAV server',
+         'Enter your Radicale server URL.'),
+    ],
+    "apps/api/src/validation/calendar.ts": [
+        ("email: z.email({ error: 'Invalid email address' }).max(255),",
+         "email: z.string().trim().min(1, { error: 'CalDAV username is required' }).max(255),"),
+    ],
+    "packages/database/src/schema/calendar-accounts.ts": [
+        ("email: z.email({ error: 'Invalid email address' }).max(255),",
+         "email: z.string().trim().min(1, { error: 'CalDAV username is required' }).max(255),"),
+    ],
+}
+
+updated = {}
+
+# Verify every expected original exists before changing anything.
+for filename, replacements in patches.items():
+    path = Path(filename)
+    if not path.exists():
+        raise SystemExit(f"STOP: File not found: {filename}")
+
+    content = path.read_text()
+    for old, new in replacements:
+        count = content.count(old)
+        if count != 1:
+            raise SystemExit(
+                f"STOP: Expected one match in {filename}, found {count}.\n"
+                f"No files have been changed."
+            )
+        content = content.replace(old, new, 1)
+
+    updated[path] = content
+
+# Back up and write all verified changes.
+for path, content in updated.items():
+    backup = path.with_name(path.name + ".bak-radicale")
+    if not backup.exists():
+        backup.write_text(path.read_text())
+    path.write_text(content)
+    print(f"UPDATED: {path}")
+    print(f"BACKUP:  {backup}")
+
+print("\nAll three source files updated successfully.")
+PY
