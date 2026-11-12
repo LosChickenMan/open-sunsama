@@ -1,0 +1,20 @@
+python3 - <<'PY'
+from pathlib import Path
+
+p = Path("packages/database/src/schema/calendar-accounts.ts")
+s = p.read_text()
+
+old = "email: z.email({ error: 'Invalid email address' }).max(255),"
+new = "email: z.string().trim().min(1, { error: 'CalDAV username is required' }).max(255),"
+
+if s.count(old) != 1:
+    raise SystemExit("Expected validation rule not found exactly once. No changes made.")
+
+backup = p.with_name(p.name + ".bak-radicale")
+if not backup.exists():
+    backup.write_text(s)
+
+p.write_text(s.replace(old, new, 1))
+print("Database validation updated.")
+print("Backup:", backup)
+PY
