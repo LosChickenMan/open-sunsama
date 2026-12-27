@@ -3,6 +3,10 @@
  */
 import type { TimerDb } from "../lib/timer-service.js";
 import { getDb, and, eq, timeBlocks } from '@open-sunsama/database';
+import {
+  exportTimeBlockToCalDavBestEffort,
+  deleteTimeBlockFromCalDav,
+} from './time-block-caldav-sync.js';
 
 export interface TaskDayChange {
   taskId: string;
@@ -30,14 +34,34 @@ export async function moveBlocksWithTasks(
       eq(timeBlocks.taskId, taskId),
       eq(timeBlocks.date, from)
     );
-    const rows = to
-      ? await db
-          .update(timeBlocks)
-          .set({ date: to, updatedAt: new Date() })
-          .where(onOldDay)
-          .returning({ id: timeBlocks.id })
-      : await db.delete(timeBlocks).where(onOldDay).returning({ id: timeBlocks.id });
-    changed += rows.length;
+    if (to) {
+      // Move local blocks first, then update their existing remote events.
+      const rows = await db
+        .update(timeBlocks)
+        .set({ date: to, updatedAt: new Date() })
+        .where(onOldDay)
+        .returning();
+
+      for (const block of rows) {
+        await exportTimeBlockToCalDavBestEffort(userId, block.id);
+      }
+
+      changed += rows.length;
+    } else {
+      // Delete remote events before removing their local mapping.
+      const blocks = await db.select().from(timeBlocks).where(onOldDay);
+
+      for (const block of blocks) {
+        await deleteTimeBlockFromCalDav(userId, block);
+      }
+
+      const rows = await db
+        .delete(timeBlocks)
+        .where(onOldDay)
+        .returning({ id: timeBlocks.id });
+
+      changed += rows.length;
+    }
   }
   return changed;
 }

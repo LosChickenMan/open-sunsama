@@ -203,6 +203,8 @@ export const JOBS = {
   CALENDAR_SYNC_CHECK: "calendar-sync-check",
   /** Syncs events for a single calendar account */
   SYNC_CALENDAR_ACCOUNT: "sync-calendar-account",
+  /** Periodically syncs Sunsama tasks to Radicale VTODO items */
+  REMINDERS_SYNC_CHECK: "reminders-sync-check",
   /** Runs every minute to check for recurring tasks needing generation */
   RECURRING_TASK_CHECK: "recurring-task-check",
   /** Generates a single recurring task instance */
