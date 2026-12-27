@@ -1,6 +1,6 @@
 /**
  * Calendar sync check handler
- * Runs every 5 minutes to find accounts needing sync and queue sync jobs
+ * Runs periodically to find accounts needing sync and queue sync jobs
  */
 import type PgBoss from 'pg-boss';
 import { getDb, and, lt, eq, or, isNull } from '@open-sunsama/database';
@@ -8,12 +8,13 @@ import { calendarAccounts } from '@open-sunsama/database/schema';
 import { subMinutes } from 'date-fns';
 import { getPgBoss, JOBS } from '../../lib/pgboss.js';
 import { type SyncAccountPayload } from './sync-account.js';
+import { retryPendingTimeBlockExports } from '../../services/time-block-caldav-sync.js';
 
 // Payload type for the scheduled check job
 export type CalendarSyncCheckPayload = Record<string, never>;
 
-// Sync interval in minutes - accounts not synced in this time will be queued
-const SYNC_INTERVAL_MINUTES = 15;
+// Sync interval in minutes - accounts not synced in this time will be queued.
+const SYNC_INTERVAL_MINUTES = 1;
 
 /**
  * How long an account may sit in `syncing` before we assume the job died and
@@ -41,6 +42,10 @@ export async function processCalendarSyncCheck(
   const db = getDb();
   const boss = await getPgBoss();
   const now = new Date();
+  console.log(`[Calendar Sync Check] Tick at ${now.toISOString()}`);
+
+  // Retry outstanding future time-block exports on the same one-minute heartbeat.
+  await retryPendingTimeBlockExports();
 
   // Find active accounts that need syncing. An account qualifies when it is:
   //  - idle (or has no status yet) and hasn't synced within the interval,
@@ -52,13 +57,14 @@ export async function processCalendarSyncCheck(
   const stuckThreshold = subMinutes(now, STUCK_SYNCING_MINUTES);
   const errorRetryThreshold = subMinutes(now, ERROR_RETRY_MINUTES);
 
-  const accountsNeedingSync = await db
+  const candidateAccounts = await db
     .select({
       id: calendarAccounts.id,
       userId: calendarAccounts.userId,
       provider: calendarAccounts.provider,
       email: calendarAccounts.email,
       syncStatus: calendarAccounts.syncStatus,
+      caldavUrl: calendarAccounts.caldavUrl,
     })
     .from(calendarAccounts)
     .where(
@@ -90,7 +96,12 @@ export async function processCalendarSyncCheck(
       )
     );
 
+  // Calendar sync runs for active accounts; collection-level filtering
+  // below ensures only enabled calendars are queried.
+  const accountsNeedingSync = candidateAccounts;
+
   if (accountsNeedingSync.length === 0) {
+    console.log('[Calendar Sync Check] No accounts are due for sync');
     return;
   }
 
@@ -115,11 +126,15 @@ export async function processCalendarSyncCheck(
         })
         .where(eq(calendarAccounts.id, account.id));
 
-      await boss.send(JOBS.SYNC_CALENDAR_ACCOUNT, {
+      const jobId = await boss.send(JOBS.SYNC_CALENDAR_ACCOUNT, {
         accountId: account.id,
         userId: account.userId,
         provider: account.provider,
       } as SyncAccountPayload);
+
+      if (!jobId) {
+        throw new Error('pg-boss did not enqueue the calendar sync job');
+      }
 
       jobsQueued++;
     } catch (error) {

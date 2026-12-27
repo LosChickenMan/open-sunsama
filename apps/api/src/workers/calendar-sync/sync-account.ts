@@ -3,7 +3,7 @@
  * Syncs events for a single calendar account
  */
 import type PgBoss from 'pg-boss';
-import { getDb, eq } from '@open-sunsama/database';
+import { getDb, eq, and } from '@open-sunsama/database';
 import { calendarAccounts, calendars } from '@open-sunsama/database/schema';
 import { subDays, addDays, startOfDay, endOfDay } from 'date-fns';
 import {
@@ -66,7 +66,12 @@ export async function processSyncAccount(
         syncToken: calendars.syncToken,
       })
       .from(calendars)
-      .where(eq(calendars.accountId, accountId));
+      .where(
+        and(
+          eq(calendars.accountId, accountId),
+          eq(calendars.isEnabled, true)
+        )
+      );
 
     if (accountCalendars.length === 0) {
       console.log(`[Calendar Sync] No calendars found for account ${accountId}`);
@@ -130,7 +135,7 @@ export async function processSyncAccount(
     }
 
     // Delete removed events (per-calendar scoped)
-    await deleteRemovedEvents(userId, result.perCalendar);
+    await deleteRemovedEvents(userId, result.perCalendar, syncOptions);
 
     // Upsert synced events (each event attributed to its source calendar)
     await upsertEvents(userId, result.perCalendar);

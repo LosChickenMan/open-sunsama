@@ -1,5 +1,5 @@
 import * as React from "react";
-import { Loader2, ExternalLink, Cloud } from "lucide-react";
+import { Loader2, Cloud } from "lucide-react";
 import {
   Dialog,
   DialogContent,
@@ -40,12 +40,12 @@ export function ICloudConnectDialog({
     setError(null);
 
     if (!email.trim()) {
-      setError("Apple ID email is required");
+      setError("CalDAV username is required");
       return;
     }
 
     if (!appPassword.trim()) {
-      setError("App-specific password is required");
+      setError("CalDAV password is required");
       return;
     }
 
@@ -90,9 +90,9 @@ export function ICloudConnectDialog({
               <Cloud className="h-5 w-5 text-zinc-600 dark:text-zinc-400" />
             </div>
             <div>
-              <DialogTitle>Connect iCloud Calendar</DialogTitle>
+              <DialogTitle>Connect CalDAV Calendar</DialogTitle>
               <DialogDescription>
-                Enter your Apple ID and app-specific password
+                Enter your CalDAV username, password, and server URL
               </DialogDescription>
             </div>
           </div>
@@ -100,20 +100,20 @@ export function ICloudConnectDialog({
 
         <form onSubmit={handleSubmit} className="space-y-4 py-4">
           <div className="space-y-2">
-            <Label htmlFor="icloud-email">Apple ID Email</Label>
+            <Label htmlFor="icloud-email">Username</Label>
             <Input
               id="icloud-email"
-              type="email"
-              placeholder="your@icloud.com"
+              type="text"
+              placeholder="radicale"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               disabled={connectMutation.isPending}
-              autoComplete="email"
+              autoComplete="username"
             />
           </div>
 
           <div className="space-y-2">
-            <Label htmlFor="icloud-password">App-Specific Password</Label>
+            <Label htmlFor="icloud-password">Password</Label>
             <Input
               id="icloud-password"
               type="password"
@@ -124,16 +124,7 @@ export function ICloudConnectDialog({
               autoComplete="current-password"
             />
             <p className="text-xs text-muted-foreground">
-              You need an app-specific password from Apple.{" "}
-              <a
-                href="https://support.apple.com/en-us/102654"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 text-primary hover:underline"
-              >
-                Learn how to create one
-                <ExternalLink className="h-3 w-3" />
-              </a>
+              Enter the password for your CalDAV account.
             </p>
           </div>
 

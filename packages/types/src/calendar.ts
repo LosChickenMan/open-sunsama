@@ -74,7 +74,7 @@ export interface CalendarEvent {
 
 // API Request/Response types
 export interface ConnectCalDavRequest {
-  email: string;
+  email: string; // CalDAV username (email address or server username)
   appPassword: string;
   caldavUrl?: string;
 }

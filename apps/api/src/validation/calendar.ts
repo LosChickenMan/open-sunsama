@@ -31,7 +31,7 @@ export const oauthCallbackQuerySchema = z.object({
  * Schema for CalDAV connect body
  */
 export const caldavConnectSchema = z.object({
-  email: z.email({ error: 'Invalid email address' }).max(255),
+  email: z.string().trim().min(1, { error: 'CalDAV username is required' }).max(255),
   appPassword: z.string().min(1, { error: 'App password is required' }).max(255),
   caldavUrl: z.url().max(500).optional(),
 });

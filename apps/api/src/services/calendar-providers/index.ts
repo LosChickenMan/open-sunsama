@@ -52,6 +52,8 @@ export interface SyncResult {
   events: ExternalEvent[];
   deleted: string[]; // External IDs of deleted events
   nextSyncToken: string | null;
+  /** True when this result is a complete snapshot, not a delta. */
+  isFullSync?: boolean;
 }
 
 /**
@@ -81,6 +83,8 @@ export interface EventPatch {
    * populates it from the local row's `htmlLink` for iCloud.
    */
   eventUrl?: string | null;
+  /** Optional stable UID for idempotent CalDAV event creation. */
+  externalUid?: string;
 }
 
 export interface CalendarProvider {

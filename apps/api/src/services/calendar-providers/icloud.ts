@@ -17,8 +17,11 @@ import {
 } from './index';
 import {
   buildVCalendar,
+  normalizeCalDavColor,
   parseCalDavEvent,
   parseCalDavEventWithRaw,
+  parseVCalendar,
+  patchExistingVCalendar,
 } from './icloud-helpers';
 // Node's built-in randomUUID — used when generating UIDs for new events.
 import { randomUUID } from 'node:crypto';
@@ -93,7 +96,7 @@ export async function listCalDavCalendars(
   return calendars.map((cal: DAVCalendar) => ({
     externalId: cal.url,
     name: typeof cal.displayName === 'string' ? cal.displayName : 'Unnamed Calendar',
-    color: cal.calendarColor ?? null,
+    color: normalizeCalDavColor(cal.calendarColor),
     isReadOnly: false,
   }));
 }
@@ -145,6 +148,63 @@ export async function listCalDavEvents(
     deleted,
     nextSyncToken: null,
   };
+}
+
+/**
+ * Find an existing CalDAV event by UID. Used to make exports idempotent
+ * when a previous create succeeded remotely but its response was lost.
+ */
+export async function findCalDavEventByUid(
+  credentials: CalDavCredentials,
+  calendarUrl: string,
+  uid: string
+): Promise<ExternalEvent | null> {
+  const result = await listCalDavEvents(credentials, calendarUrl, {});
+  return result.events.find((event) => event.externalId === uid) ?? null;
+}
+
+/**
+ * List all event UIDs in a calendar, without a time-range restriction.
+ * This is used only for deletion reconciliation; the normal event fetch remains
+ * date-windowed. A resource without a readable VEVENT UID makes the snapshot
+ * incomplete, so callers must not infer deletions from that snapshot.
+ */
+export async function listCalDavEventIds(
+  credentials: CalDavCredentials,
+  calendarUrl: string
+): Promise<{ ids: string[]; complete: boolean }> {
+  const client = new DAVClient({
+    serverUrl: credentials.serverUrl || ICLOUD_CALDAV_URL,
+    credentials: {
+      username: credentials.username,
+      password: credentials.password,
+    },
+    authMethod: 'Basic',
+    defaultAccountType: 'caldav',
+  });
+
+  await client.login();
+  const objects = await client.fetchCalendarObjects({ calendar: { url: calendarUrl } });
+  const ids = new Set<string>();
+  let complete = true;
+
+  for (const obj of objects) {
+    // `data` is the raw VCALENDAR resource returned by tsdav. Use the raw
+    // parser so an event omitted by the richer date/time parser still counts
+    // as present and cannot be incorrectly deleted from the local database.
+    if (typeof obj.data !== 'string') {
+      complete = false;
+      continue;
+    }
+    const raw = parseVCalendar(obj.data);
+    if (!raw?.uid) {
+      complete = false;
+      continue;
+    }
+    ids.add(raw.uid);
+  }
+
+  return { ids: [...ids], complete };
 }
 
 /**
@@ -213,7 +273,13 @@ export class ICloudCalendarProvider implements CalendarProvider {
     // identify events by UID inside the ICS plus by URL on the
     // wire; we derive a filename from the UID so subsequent reads
     // can locate the same object.
-    const uid = `${randomUUID()}@open-sunsama`;
+    const uid = payload.externalUid ?? `${randomUUID()}@open-sunsama`;
+
+    // A caller-supplied UID is stable and makes create retries idempotent.
+    if (payload.externalUid) {
+      const existing = await findCalDavEventByUid(credentials, calendarId, uid);
+      if (existing) return existing;
+    }
     const ics = buildVCalendar({
       uid,
       title: payload.title,
@@ -232,9 +298,26 @@ export class ICloudCalendarProvider implements CalendarProvider {
         iCalString: ics,
       })) as unknown as Response;
     } catch (err) {
+      // The server may have stored the object before the connection failed.
+      if (payload.externalUid) {
+        try {
+          const recovered = await findCalDavEventByUid(credentials, calendarId, uid);
+          if (recovered) return recovered;
+        } catch {
+          // Preserve the original create error if recovery lookup also fails.
+        }
+      }
       throw mapCalDavError('createEvent', err);
     }
     if (!response.ok) {
+      if (payload.externalUid) {
+        try {
+          const recovered = await findCalDavEventByUid(credentials, calendarId, uid);
+          if (recovered) return recovered;
+        } catch {
+          // Preserve the original HTTP failure below.
+        }
+      }
       throw await mapCalDavHttpError('createEvent', response);
     }
     // tsdav doesn't return the parsed event — refetch by UID via
@@ -290,9 +373,25 @@ export class ICloudCalendarProvider implements CalendarProvider {
     if (!existingPair) {
       throw new ProviderEventNotFoundError('icloud');
     }
-    const { event: existing, raw } = existingPair;
+    const { event: existing, raw, icalData } = existingPair;
+
+  if (existing.externalId !== eventExternalId) {
+    throw new Error(
+      `CalDAV UID mismatch: requested "${eventExternalId}", ` +
+      `but URL "${patch.eventUrl}" returned "${existing.externalId}"`
+    );
+  }
+    const canonicalEventUrl = existing.htmlLink ?? patch.eventUrl;
+
+    console.log('[CalDAV update target]', {
+      requestedUrl: patch.eventUrl,
+      canonicalUrl: canonicalEventUrl,
+      uid: existing.externalId,
+    });
+
     const merged = mergePatchIntoEvent(existing, patch);
-    const ics = buildVCalendar({
+    const ics = patchExistingVCalendar({
+      icalData,
       uid: existing.externalId,
       title: merged.title,
       description: merged.description,
@@ -300,20 +399,14 @@ export class ICloudCalendarProvider implements CalendarProvider {
       startTime: merged.startTime,
       endTime: merged.endTime,
       isAllDay: merged.isAllDay,
-      // Preserve the recurrence rule so the series stays intact.
-      // Per RFC 5545 §3.6.1, RRULE is a property of the master
-      // VEVENT — omitting it on PUT means "no longer recurring".
-      rrule: existing.recurrenceRule,
-      // Bump SEQUENCE per RFC 5546 §3.1.4 so downstream clients
-      // (iOS Calendar, shared attendees) accept the update instead
-      // of treating it as stale.
+      timezone: existing.timezone,
       sequence: (raw.sequence ?? 0) + 1,
     });
     let response: Response;
     try {
       response = (await client.updateCalendarObject({
         calendarObject: {
-          url: patch.eventUrl,
+          url: canonicalEventUrl,
           data: ics,
           etag: existing.etag ?? '',
         },
@@ -339,7 +432,7 @@ export class ICloudCalendarProvider implements CalendarProvider {
       recurringEventId: existing.recurringEventId,
       status: existing.status,
       responseStatus: existing.responseStatus,
-      htmlLink: patch.eventUrl,
+      htmlLink: canonicalEventUrl,
       etag: response.headers.get('ETag') ?? existing.etag,
       attendees: existing.attendees,
       conferenceUrl: existing.conferenceUrl,
@@ -348,22 +441,53 @@ export class ICloudCalendarProvider implements CalendarProvider {
 
   async deleteEvent(
     accessToken: string,
-    _calendarId: string,
-    _eventExternalId: string,
+    calendarId: string,
+    eventExternalId: string,
     extra?: { eventUrl?: string | null; etag?: string | null }
   ): Promise<void> {
-    const eventUrl = extra?.eventUrl;
-    if (!eventUrl) {
-      throw new ProviderEventNotFoundError('icloud');
-    }
     const credentials =
       this.credentials || (JSON.parse(accessToken) as CalDavCredentials);
     const client = await getCalDavClient(credentials);
     try {
+      // Resolve the live CalDAV resource by UID first. Older local rows can
+      // have a missing/stale htmlLink, but that must not make us assume the
+      // remote event is already deleted. The lookup is unbounded by date so
+      // events moved outside the normal sync window can still be found.
+      const objects = await client.fetchCalendarObjects({
+        calendar: { url: calendarId },
+      });
+      const match = objects
+        .map((obj) => ({ obj, parsed: parseCalDavEventWithRaw(obj) }))
+        .find(({ parsed }) => parsed?.event.externalId === eventExternalId);
+
+      // If the full listing didn't find the UID, a stored URL may be stale or
+      // may now refer to a different resource. Probe that URL and verify the UID
+      // before using it; never delete a resource based on HREF alone.
+      const urlMatch = await (async () => {
+        if (match || !extra?.eventUrl) return null;
+        const byUrl = await client.fetchCalendarObjects({
+          calendar: { url: calendarId },
+          objectUrls: [extra.eventUrl],
+        });
+        const candidate = byUrl.find((obj) => obj.url === extra.eventUrl) ?? byUrl[0];
+        const parsed = candidate ? parseCalDavEventWithRaw(candidate) : null;
+        return candidate && parsed?.event.externalId === eventExternalId
+          ? { obj: candidate, parsed }
+          : null;
+      })();
+
+      const eventUrl = match?.obj.url ?? match?.parsed?.event.htmlLink ??
+        urlMatch?.obj.url ?? urlMatch?.parsed?.event.htmlLink ?? null;
+      if (!eventUrl) {
+        throw new ProviderEventNotFoundError('icloud');
+      }
+      const eventEtag = match?.obj.etag ?? match?.parsed?.event.etag ??
+        urlMatch?.obj.etag ?? urlMatch?.parsed?.event.etag ?? '';
+
       const response = (await client.deleteCalendarObject({
         calendarObject: {
           url: eventUrl,
-          etag: extra.etag ?? '',
+          etag: eventEtag,
         },
       })) as unknown as Response;
       // 404/410 = already gone. Anything else non-2xx is real.
@@ -413,8 +537,9 @@ async function fetchSingleObjectWithRaw(
     objectUrls: [objectUrl],
   });
   const obj = objects[0];
-  if (!obj) return null;
-  return parseCalDavEventWithRaw(obj);
+  if (!obj || typeof obj.data !== 'string') return null;
+  const parsed = parseCalDavEventWithRaw(obj);
+  return parsed ? { ...parsed, icalData: obj.data } : null;
 }
 
 /**

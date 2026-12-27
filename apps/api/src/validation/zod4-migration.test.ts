@@ -79,14 +79,14 @@ describe('Zod 4 route validation responses', () => {
     ]);
   });
 
-  it('accepts a normal calendar email and URL and rejects malformed ones', () => {
+  it('accepts a CalDAV username and URL and rejects blank usernames and malformed URLs', () => {
     const valid = {
-      email: 'person+calendar@example.com',
+      email: 'radicale',
       appPassword: 'secret',
       caldavUrl: 'https://calendar.example.com/dav/',
     };
     expect(caldavConnectSchema.safeParse(valid).success).toBe(true);
-    expect(caldavConnectSchema.safeParse({ ...valid, email: 'not-an-email' }).success).toBe(false);
+    expect(caldavConnectSchema.safeParse({ ...valid, email: '   ' }).success).toBe(false);
     expect(caldavConnectSchema.safeParse({ ...valid, caldavUrl: 'not-a-url' }).success).toBe(false);
   });
 });

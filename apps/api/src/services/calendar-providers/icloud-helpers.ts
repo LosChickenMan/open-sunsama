@@ -4,6 +4,16 @@
 import type { DAVObject } from 'tsdav';
 import type { ExternalEvent } from './index';
 
+/**
+ * Normalize a CalDAV calendar colour to #RRGGBB.
+ * iCloud may send #RRGGBBAA; the database column stores only six hex digits.
+ */
+export function normalizeCalDavColor(color: unknown): string | null {
+  if (typeof color !== 'string') return null;
+  const match = /^#([0-9A-Fa-f]{6})(?:[0-9A-Fa-f]{2})?$/.exec(color.trim());
+  return match ? `#${match[1]!.toUpperCase()}` : null;
+}
+
 export interface VCalendarComponent {
   uid?: string;
   summary?: string;
@@ -163,17 +173,35 @@ export function parseVCalendar(icalData: string): VCalendarComponent | null {
   const lines = icalData.replace(/\r\n /g, '').split(/\r?\n/);
 
   let inEvent = false;
+  let nestedComponentDepth = 0;
   const event: VCalendarComponent = {};
 
   for (const line of lines) {
-    if (line === 'BEGIN:VEVENT') {
-      inEvent = true;
+    const upperLine = line.toUpperCase();
+
+    if (!inEvent) {
+      if (upperLine === 'BEGIN:VEVENT') {
+        inEvent = true;
+      }
       continue;
     }
-    if (line === 'END:VEVENT') {
-      break;
+
+    // Ignore properties inside nested components such as VALARM.
+    if (upperLine.startsWith('BEGIN:')) {
+      nestedComponentDepth++;
+      continue;
     }
-    if (!inEvent) continue;
+
+    if (upperLine.startsWith('END:')) {
+      if (nestedComponentDepth > 0) {
+        nestedComponentDepth--;
+        continue;
+      }
+      if (upperLine === 'END:VEVENT') break;
+      continue;
+    }
+
+    if (nestedComponentDepth > 0) continue;
 
     const colonIndex = line.indexOf(':');
     if (colonIndex === -1) continue;
@@ -357,6 +385,234 @@ function buildExternalEventFromComponent(
     attendees: null,
     conferenceUrl: null,
   };
+}
+
+
+/**
+ * Update one VEVENT in an existing VCALENDAR without rebuilding the resource.
+ * Preserves VALARM, VTIMEZONE, other VEVENTs and unrelated properties.
+ */
+export function patchExistingVCalendar(input: {
+  icalData: string;
+  uid: string;
+  title: string;
+  description?: string | null;
+  location?: string | null;
+  startTime: Date;
+  endTime: Date;
+  isAllDay: boolean;
+  timezone?: string | null;
+  sequence: number;
+}): string {
+  const lines = input.icalData
+    .replace(/\r\n[ \t]/g, '')
+    .replace(/\n[ \t]/g, '')
+    .split(/\r?\n/);
+
+  const readProperty = (line: string) => {
+    const colon = line.indexOf(':');
+    if (colon < 0) return null;
+
+    const rawKey = line.slice(0, colon);
+    return {
+      key: (rawKey.split(';', 1)[0] ?? rawKey).toUpperCase(),
+      rawKey,
+      value: line.slice(colon + 1),
+    };
+  };
+
+  // Find the VEVENT with the requested UID, ignoring nested VALARM UIDs.
+  let inEvent = false;
+  let depth = 0;
+  let currentUid: string | null = null;
+  let start = -1;
+  let end = -1;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (line === undefined) continue;
+    const upper = line.toUpperCase();
+
+    if (!inEvent) {
+      if (upper === 'BEGIN:VEVENT') {
+        inEvent = true;
+        depth = 0;
+        currentUid = null;
+        start = i;
+      }
+      continue;
+    }
+
+    if (upper.startsWith('BEGIN:')) {
+      depth++;
+      continue;
+    }
+
+    if (upper.startsWith('END:')) {
+      if (depth > 0) {
+        depth--;
+      } else if (upper === 'END:VEVENT') {
+        if (currentUid === input.uid) {
+          end = i;
+          break;
+        }
+        inEvent = false;
+      }
+      continue;
+    }
+
+    if (depth === 0) {
+      const prop = readProperty(line);
+      if (prop?.key === 'UID' && currentUid === null) {
+        currentUid = prop.value;
+      }
+    }
+  }
+
+  if (start < 0 || end < 0) {
+    throw new Error(
+      `VEVENT UID "${input.uid}" not found; refusing unsafe CalDAV update`
+    );
+  }
+
+  // Capture existing top-level property parameters.
+  const old = new Map<string, { rawKey: string; value: string }>();
+  depth = 0;
+
+  for (let i = start + 1; i < end; i++) {
+    const line = lines[i];
+    if (line === undefined) continue;
+    const upper = line.toUpperCase();
+
+    if (upper.startsWith('BEGIN:')) {
+      depth++;
+      continue;
+    }
+    if (upper.startsWith('END:')) {
+      if (depth > 0) depth--;
+      continue;
+    }
+
+    if (depth === 0) {
+      const prop = readProperty(line);
+      if (prop && !old.has(prop.key)) {
+        old.set(prop.key, { rawKey: prop.rawKey, value: prop.value });
+      }
+    }
+  }
+
+  const makeText = (key: string, value: string) => {
+    const previous = old.get(key);
+    const rawKey = previous?.rawKey ?? key;
+    return `${rawKey}:${escapeICS(value)}`;
+  };
+
+  const makeDate = (key: string, date: Date) => {
+    const previous = old.get(key);
+    const params = previous?.rawKey.split(';').slice(1) ?? [];
+
+    if (input.isAllDay) {
+      const kept = params.filter(
+        p => !/^TZID=/i.test(p) && !/^VALUE=/i.test(p)
+      );
+      kept.push('VALUE=DATE');
+      return `${key};${kept.join(';')}:${formatICalDate(date)}`;
+    }
+
+    const kept = params.filter(p => !/^VALUE=DATE$/i.test(p));
+    const tzParam = kept.find(p => /^TZID=/i.test(p));
+    const tzid = tzParam
+      ? tzParam.slice(tzParam.indexOf('=') + 1).replace(/^"|"$/g, '')
+      : input.timezone ?? null;
+
+    let value: string;
+
+    if (tzid) {
+      if (!tzParam) kept.push(`TZID=${tzid}`);
+
+      const parts = new Intl.DateTimeFormat('en-GB', {
+        timeZone: tzid,
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        hourCycle: 'h23',
+      }).formatToParts(date);
+
+      const get = (name: string) =>
+        parts.find(part => part.type === name)?.value ?? '00';
+
+      value = `${get('year')}${get('month')}${get('day')}T${get('hour')}${get('minute')}${get('second')}`;
+    } else if (!previous || previous.value.endsWith('Z')) {
+      value = formatICalUtc(date);
+    } else {
+      value = formatICalUtc(date).replace(/Z$/, '');
+    }
+
+    return `${key}${kept.length ? ';' + kept.join(';') : ''}:${value}`;
+  };
+
+  const replacements = new Map<string, string | null>([
+    ['SUMMARY', makeText('SUMMARY', input.title)],
+    ['DESCRIPTION', input.description
+      ? makeText('DESCRIPTION', input.description) : null],
+    ['LOCATION', input.location
+      ? makeText('LOCATION', input.location) : null],
+    ['DTSTART', makeDate('DTSTART', input.startTime)],
+    ['DTEND', makeDate('DTEND', input.endTime)],
+    ['DTSTAMP', `DTSTAMP:${formatICalUtc(new Date())}`],
+    ['SEQUENCE', `SEQUENCE:${input.sequence}`],
+  ]);
+
+  const written = new Set<string>();
+  const body: string[] = [];
+  depth = 0;
+
+  for (const line of lines.slice(start + 1, end)) {
+    const upper = line.toUpperCase();
+
+    if (upper.startsWith('BEGIN:')) {
+      depth++;
+      body.push(line);
+      continue;
+    }
+
+    if (upper.startsWith('END:')) {
+      if (depth > 0) depth--;
+      body.push(line);
+      continue;
+    }
+
+    const prop = depth === 0 ? readProperty(line) : null;
+
+    if (prop && replacements.has(prop.key)) {
+      if (!written.has(prop.key)) {
+        const replacement = replacements.get(prop.key);
+        if (replacement !== null && replacement !== undefined) {
+          body.push(replacement);
+        }
+        written.add(prop.key);
+      }
+      continue;
+    }
+
+    body.push(line);
+  }
+
+  // Insert properties that did not previously exist.
+  for (const [key, value] of replacements) {
+    if (!written.has(key) && value !== null) {
+      body.push(value);
+    }
+  }
+
+  return [
+    ...lines.slice(0, start + 1),
+    ...body,
+    ...lines.slice(end),
+  ].join('\r\n');
 }
 
 /**

@@ -1,3 +1,4 @@
+import { formatInTimeZone } from 'date-fns-tz';
 /**
  * Calendar sync service for Open Sunsama API
  * Handles token refresh, calling provider APIs, and upserting events
@@ -7,9 +8,14 @@ import {
   eq,
   and,
   inArray,
+  notInArray,
+  lt,
+  gt,
   calendarAccounts,
   calendars,
   calendarEvents,
+  timeBlocks,
+  users,
 } from '@open-sunsama/database';
 import { decrypt, encrypt } from './encryption.js';
 import {
@@ -23,6 +29,7 @@ import {
 import {
   ICloudCalendarProvider,
   listCalDavEvents,
+  listCalDavEventIds,
 } from './calendar-providers/icloud.js';
 import { publishEvent } from '../lib/websocket/index.js';
 
@@ -144,6 +151,8 @@ export interface PerCalendarSyncResult {
   events: ExternalEvent[];
   /** Provider-side external ids of events that were removed */
   deleted: string[];
+  /** True when events represent a full snapshot of the requested window. */
+  isFullSync?: boolean;
 }
 
 export interface AccountSyncResult {
@@ -184,6 +193,7 @@ export async function syncICloudAccount(
     serverUrl: account.caldavUrl || undefined,
   };
 
+  const db = getDb();
   const perCalendar: PerCalendarSyncResult[] = [];
   let totalEvents = 0;
   let totalDeleted = 0;
@@ -194,13 +204,54 @@ export async function syncICloudAccount(
       calendar.externalId,
       syncOptions
     );
+
+    // Compare known local IDs with a complete remote snapshot. This detects
+    // deletions regardless of the rolling event time window, while avoiding
+    // destructive inference if even one remote resource cannot be inspected.
+    const localRows = await db
+      .select({ externalId: calendarEvents.externalId })
+      .from(calendarEvents)
+      .where(eq(calendarEvents.calendarId, calendar.id));
+
+    // Include exported local time blocks in the full-UID snapshot too. Without
+    // this, Apple Calendar deletions are detected for calendar_events only.
+    const localTimeBlockRows = await db
+      .select({ externalId: timeBlocks.caldavEventUid })
+      .from(timeBlocks)
+      .where(eq(timeBlocks.caldavCalendarId, calendar.id));
+
+    let deleted = result.deleted;
+    if (localRows.length > 0 || localTimeBlockRows.length > 0) {
+      const snapshot = await listCalDavEventIds(credentials, calendar.externalId);
+      if (snapshot.complete) {
+        const remoteIds = new Set(snapshot.ids);
+        const inferredCalendarEvents = localRows
+          .map((row) => row.externalId)
+          .filter((externalId) => !remoteIds.has(externalId));
+        const inferredTimeBlocks = localTimeBlockRows
+          .map((row) => row.externalId)
+          .filter((externalId): externalId is string =>
+            !!externalId && !remoteIds.has(externalId)
+          );
+        deleted = [...new Set([
+          ...deleted,
+          ...inferredCalendarEvents,
+          ...inferredTimeBlocks,
+        ])];
+      } else {
+        console.warn(
+          `[Calendar Sync] Skipping deletion reconciliation for calendar ${calendar.id}: CalDAV snapshot was incomplete`
+        );
+      }
+    }
+
     perCalendar.push({
       calendarId: calendar.id,
       events: result.events,
-      deleted: result.deleted,
+      deleted,
     });
     totalEvents += result.events.length;
-    totalDeleted += result.deleted.length;
+    totalDeleted += deleted.length;
   }
 
   return { perCalendar, nextSyncToken: null, totalEvents, totalDeleted };
@@ -225,6 +276,7 @@ export async function syncOAuthAccount(
 
   for (const calendar of accountCalendars) {
     let result;
+    let recoveredFromInvalidToken = false;
     try {
       const options: SyncOptions = {
         ...syncOptions,
@@ -243,6 +295,7 @@ export async function syncOAuthAccount(
       }
       // Sync token expired — clear it and re-sync from scratch within
       // the time window.
+      recoveredFromInvalidToken = true;
       await db
         .update(calendars)
         .set({ syncToken: null, updatedAt: new Date() })
@@ -255,10 +308,12 @@ export async function syncOAuthAccount(
       );
     }
 
+    const isFullSync = Boolean(result.isFullSync || recoveredFromInvalidToken);
     perCalendar.push({
       calendarId: calendar.id,
       events: result.events,
       deleted: result.deleted,
+      isFullSync,
     });
     totalEvents += result.events.length;
     totalDeleted += result.deleted.length;
@@ -269,6 +324,11 @@ export async function syncOAuthAccount(
         .set({ syncToken: result.nextSyncToken, updatedAt: new Date() })
         .where(eq(calendars.id, calendar.id));
       nextSyncToken = result.nextSyncToken;
+    } else if (isFullSync && calendar.syncToken) {
+      await db
+        .update(calendars)
+        .set({ syncToken: null, updatedAt: new Date() })
+        .where(eq(calendars.id, calendar.id));
     }
   }
 
@@ -280,23 +340,71 @@ export async function syncOAuthAccount(
  */
 export async function deleteRemovedEvents(
   userId: string,
-  perCalendar: PerCalendarSyncResult[]
+  perCalendar: PerCalendarSyncResult[],
+  syncOptions?: Pick<SyncOptions, 'timeMin' | 'timeMax'>
 ): Promise<void> {
   const db = getDb();
+
   for (const slice of perCalendar) {
-    if (slice.deleted.length === 0) continue;
-    // Scope deletes to the calendar the deletion came from, so an event
-    // sharing an externalId across calendars (rare with most providers
-    // but legal with CalDAV) can't be wiped from a sibling calendar.
-    await db
-      .delete(calendarEvents)
-      .where(
-        and(
-          eq(calendarEvents.userId, userId),
-          eq(calendarEvents.calendarId, slice.calendarId),
-          inArray(calendarEvents.externalId, slice.deleted)
-        )
-      );
+    if (slice.deleted.length > 0) {
+      // Scope deletions to their originating calendar.
+      await db
+        .delete(calendarEvents)
+        .where(
+          and(
+            eq(calendarEvents.userId, userId),
+            eq(calendarEvents.calendarId, slice.calendarId),
+            inArray(calendarEvents.externalId, slice.deleted)
+          )
+        );
+
+      // A removed CalDAV UID mapped to a local time block means it was
+      // deleted remotely. Remove the local block without queuing another
+      // remote deletion.
+      const removedTimeBlocks = await db
+        .select({ id: timeBlocks.id, date: timeBlocks.date })
+        .from(timeBlocks)
+        .where(and(
+          eq(timeBlocks.userId, userId),
+          eq(timeBlocks.caldavCalendarId, slice.calendarId),
+          inArray(timeBlocks.caldavEventUid, slice.deleted)
+        ));
+
+      for (const block of removedTimeBlocks) {
+        await db
+          .delete(timeBlocks)
+          .where(and(
+            eq(timeBlocks.id, block.id),
+            eq(timeBlocks.userId, userId)
+          ));
+
+        publishEvent(userId, 'timeblock:deleted', {
+          timeBlockId: block.id,
+          date: block.date,
+        });
+        console.log(
+          `[Calendar Sync] Removed local time block ${block.id}: CalDAV event was deleted`
+        );
+      }
+    }
+
+    // A full snapshot has no per-event deletion markers. Prune stored
+    // calendar events absent from the provider's current window snapshot.
+    if (slice.isFullSync && syncOptions?.timeMin && syncOptions?.timeMax) {
+      const presentExternalIds = slice.events.map((event) => event.externalId);
+      const conditions = [
+        eq(calendarEvents.userId, userId),
+        eq(calendarEvents.calendarId, slice.calendarId),
+        lt(calendarEvents.startTime, syncOptions.timeMax),
+        gt(calendarEvents.endTime, syncOptions.timeMin),
+      ];
+
+      if (presentExternalIds.length > 0) {
+        conditions.push(notInArray(calendarEvents.externalId, presentExternalIds));
+      }
+
+      await db.delete(calendarEvents).where(and(...conditions));
+    }
   }
 }
 
@@ -323,6 +431,103 @@ export async function upsertEvents(
 
   for (const slice of perCalendar) {
     for (const event of slice.events) {
+      // A CalDAV event with a mapped local UID belongs to time_blocks. Apply
+      // Apple-originated edits to that row rather than importing a duplicate.
+      const [exportedTimeBlock] = await db
+        .select({
+          id: timeBlocks.id,
+          title: timeBlocks.title,
+          description: timeBlocks.description,
+          date: timeBlocks.date,
+          startTime: timeBlocks.startTime,
+          endTime: timeBlocks.endTime,
+          durationMins: timeBlocks.durationMins,
+        })
+        .from(timeBlocks)
+        .where(and(
+          eq(timeBlocks.userId, userId),
+          eq(timeBlocks.caldavCalendarId, slice.calendarId),
+          eq(timeBlocks.caldavEventUid, event.externalId)
+        ))
+        .limit(1);
+
+      if (exportedTimeBlock) {
+        // Local time blocks are timed, same-day records. Do not silently
+        // corrupt one if Apple changes it to an all-day or cross-midnight event.
+        if (event.isAllDay) {
+          console.warn(`[Calendar Sync] Skipping all-day edit for mapped time block ${exportedTimeBlock.id}`);
+          continue;
+        }
+
+        const [user] = await db
+          .select({ timezone: users.timezone })
+          .from(users)
+          .where(eq(users.id, userId))
+          .limit(1);
+        const timezone = user?.timezone || event.timezone || 'UTC';
+
+        try {
+          const startDate = formatInTimeZone(event.startTime, timezone, 'yyyy-MM-dd');
+          const endDate = formatInTimeZone(event.endTime, timezone, 'yyyy-MM-dd');
+          if (startDate !== endDate) {
+            console.warn(`[Calendar Sync] Skipping cross-midnight edit for mapped time block ${exportedTimeBlock.id}`);
+            continue;
+          }
+
+          const startTime = formatInTimeZone(event.startTime, timezone, 'HH:mm');
+          const endTime = formatInTimeZone(event.endTime, timezone, 'HH:mm');
+          const durationMins = Math.round(
+            (event.endTime.getTime() - event.startTime.getTime()) / 60000
+          );
+          if (durationMins <= 0 || endTime <= startTime) {
+            console.warn(`[Calendar Sync] Skipping invalid time range for mapped time block ${exportedTimeBlock.id}`);
+            continue;
+          }
+
+          const changed =
+            exportedTimeBlock.title !== event.title ||
+            exportedTimeBlock.description !== event.description ||
+            exportedTimeBlock.date !== startDate ||
+            exportedTimeBlock.startTime !== startTime ||
+            exportedTimeBlock.endTime !== endTime ||
+            exportedTimeBlock.durationMins !== durationMins;
+          const syncedAt = new Date();
+          await db
+            .update(timeBlocks)
+            .set({
+              title: event.title.slice(0, 255),
+              description: event.description?.slice(0, 1000) ?? null,
+              date: startDate,
+              startTime,
+              endTime,
+              durationMins,
+              caldavEventUrl: event.htmlLink,
+              caldavEventEtag: event.etag,
+              caldavSyncedAt: syncedAt,
+              caldavSyncError: null,
+              caldavDeletePending: false,
+              updatedAt: syncedAt,
+            })
+            .where(and(
+              eq(timeBlocks.id, exportedTimeBlock.id),
+              eq(timeBlocks.userId, userId)
+            ));
+
+          if (changed) {
+            publishEvent(userId, 'timeblock:updated', {
+              timeBlockId: exportedTimeBlock.id,
+              date: startDate,
+            });
+            console.log(`[Calendar Sync] Applied Apple edit to local time block ${exportedTimeBlock.id}`);
+          }
+        } catch (error) {
+          console.error(
+            `[Calendar Sync] Could not apply Apple edit to time block ${exportedTimeBlock.id}:`,
+            error
+          );
+        }
+        continue;
+      }
       // Look up first in this slice's own calendar (the normal case
       // for an incremental update on a steady-state account).
       const [existingInSlice] = await db
