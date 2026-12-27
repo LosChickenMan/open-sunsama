@@ -5,8 +5,9 @@ import type { DAVObject } from 'tsdav';
 import type { ExternalEvent } from './index';
 
 /**
- * Normalize a CalDAV calendar colour to #RRGGBB.
- * iCloud may send #RRGGBBAA; the database column stores only six hex digits.
+ * Normalize a CalDAV `calendar-color` to `#RRGGBB` (uppercase).
+ * iCloud sends `#RRGGBBAA`; `calendars.color` is varchar(7), so the alpha
+ * is dropped. Anything that isn't a 6- or 8-digit hex color becomes null.
  */
 export function normalizeCalDavColor(color: unknown): string | null {
   if (typeof color !== 'string') return null;

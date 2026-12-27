@@ -33,22 +33,29 @@
     {
       "idx": 4,
       "version": "7",
-      "when": 1793340444463,
-      "tag": "0004_left_stryfe",
+      "when": 1792672962916,
+      "tag": "0004_aspiring_scarecrow",
       "breakpoints": true
     },
     {
       "idx": 5,
       "version": "7",
-      "when": 1793342678152,
-      "tag": "0005_many_viper",
+      "when": 1793899447618,
+      "tag": "0005_work_sessions",
       "breakpoints": true
     },
     {
       "idx": 6,
       "version": "7",
-      "when": 1798271581300,
-      "tag": "0006_lumpy_northstar",
+      "when": 1795160624018,
+      "tag": "0006_projects",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1798334135153,
+      "tag": "0007_radicale_reminders",
       "breakpoints": true
     }
   ]

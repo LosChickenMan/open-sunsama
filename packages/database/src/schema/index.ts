@@ -1,4 +1,5 @@
 // Schema exports
+export { passkeys, passkeyChallenges } from "./passkeys";
 export {
   users,
   usersRelations,
@@ -16,6 +17,9 @@ export {
   TASK_PRIORITIES,
 } from "./tasks";
 export type { Task, NewTask, UpdateTask, TaskPriority } from "./tasks";
+
+export { projects, projectsRelations } from "./projects";
+export type { Project, NewProject } from "./projects";
 
 export {
   taskSeries,
@@ -51,6 +55,9 @@ export {
   updateTimeBlockSchema,
 } from "./time-blocks";
 export type { TimeBlock, NewTimeBlock, UpdateTimeBlock } from "./time-blocks";
+
+export { workSessions, workSessionsRelations } from "./work-sessions";
+export type { WorkSession, NewWorkSession } from "./work-sessions";
 
 export {
   apiKeys,

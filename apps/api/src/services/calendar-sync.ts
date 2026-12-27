@@ -151,7 +151,7 @@ export interface PerCalendarSyncResult {
   events: ExternalEvent[];
   /** Provider-side external ids of events that were removed */
   deleted: string[];
-  /** True when events represent a full snapshot of the requested window. */
+  /** True when `events` is a full snapshot for the requested sync window */
   isFullSync?: boolean;
 }
 
@@ -325,6 +325,7 @@ export async function syncOAuthAccount(
         .where(eq(calendars.id, calendar.id));
       nextSyncToken = result.nextSyncToken;
     } else if (isFullSync && calendar.syncToken) {
+      // Drop any stale token when a full sync did not produce a replacement.
       await db
         .update(calendars)
         .set({ syncToken: null, updatedAt: new Date() })
@@ -336,7 +337,9 @@ export async function syncOAuthAccount(
 }
 
 /**
- * Delete events that were removed from the calendar
+ * Delete events that were removed from the calendar, and reconcile full-window
+ * snapshots by pruning stored events in `[timeMin, timeMax]` that no longer
+ * exist upstream.
  */
 export async function deleteRemovedEvents(
   userId: string,
@@ -347,7 +350,9 @@ export async function deleteRemovedEvents(
 
   for (const slice of perCalendar) {
     if (slice.deleted.length > 0) {
-      // Scope deletions to their originating calendar.
+      // Scope deletes to the calendar the deletion came from, so an event
+      // sharing an externalId across calendars (rare with most providers
+      // but legal with CalDAV) can't be wiped from a sibling calendar.
       await db
         .delete(calendarEvents)
         .where(
@@ -388,8 +393,10 @@ export async function deleteRemovedEvents(
       }
     }
 
-    // A full snapshot has no per-event deletion markers. Prune stored
-    // calendar events absent from the provider's current window snapshot.
+    // When a full windowed sync ran (e.g. Outlook sliding window rolled
+    // forward or an expired sync token forced a full resync), the provider
+    // returns current events without deletion markers. Prune stored events
+    // overlapping the synced window that are absent from the fresh snapshot.
     if (slice.isFullSync && syncOptions?.timeMin && syncOptions?.timeMax) {
       const presentExternalIds = slice.events.map((event) => event.externalId);
       const conditions = [
@@ -402,7 +409,6 @@ export async function deleteRemovedEvents(
       if (presentExternalIds.length > 0) {
         conditions.push(notInArray(calendarEvents.externalId, presentExternalIds));
       }
-
       await db.delete(calendarEvents).where(and(...conditions));
     }
   }

@@ -52,7 +52,11 @@ export interface SyncResult {
   events: ExternalEvent[];
   deleted: string[]; // External IDs of deleted events
   nextSyncToken: string | null;
-  /** True when this result is a complete snapshot, not a delta. */
+  /**
+   * True when `events` is a full snapshot for the requested [timeMin, timeMax]
+   * window rather than an incremental delta. Callers use this to prune stored
+   * events in that window that are no longer present upstream.
+   */
   isFullSync?: boolean;
 }
 

@@ -1,5 +1,5 @@
 import * as React from "react";
-import { Loader2, Cloud } from "lucide-react";
+import { Loader2, Cloud, ExternalLink } from "lucide-react";
 import {
   Dialog,
   DialogContent,
@@ -90,9 +90,10 @@ export function ICloudConnectDialog({
               <Cloud className="h-5 w-5 text-zinc-600 dark:text-zinc-400" />
             </div>
             <div>
-              <DialogTitle>Connect CalDAV Calendar</DialogTitle>
+              <DialogTitle>Connect iCloud / CalDAV Calendar</DialogTitle>
               <DialogDescription>
-                Enter your CalDAV username, password, and server URL
+                Connect iCloud with an app-specific password, or any CalDAV server (Nextcloud, Fastmail, etc.).
+                Enter your CalDAV username, password, and server URL.
               </DialogDescription>
             </div>
           </div>
@@ -100,7 +101,7 @@ export function ICloudConnectDialog({
 
         <form onSubmit={handleSubmit} className="space-y-4 py-4">
           <div className="space-y-2">
-            <Label htmlFor="icloud-email">Username</Label>
+            <Label htmlFor="icloud-email">Apple ID / CalDAV Username</Label>
             <Input
               id="icloud-email"
               type="text"
@@ -113,7 +114,7 @@ export function ICloudConnectDialog({
           </div>
 
           <div className="space-y-2">
-            <Label htmlFor="icloud-password">Password</Label>
+            <Label htmlFor="icloud-password">App-Specific / CalDAV Password</Label>
             <Input
               id="icloud-password"
               type="password"
@@ -124,7 +125,17 @@ export function ICloudConnectDialog({
               autoComplete="current-password"
             />
             <p className="text-xs text-muted-foreground">
-              Enter the password for your CalDAV account.
+              For iCloud, create an app-specific password from Apple.{" "}
+              <a
+                href="https://support.apple.com/en-us/102654"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 text-primary hover:underline"
+              >
+                Learn how to create one
+                <ExternalLink className="h-3 w-3" />
+              </a>
+              {" "}For other CalDAV servers, enter your CalDAV account password.
             </p>
           </div>
 
@@ -142,7 +153,7 @@ export function ICloudConnectDialog({
               disabled={connectMutation.isPending}
             />
             <p className="text-xs text-muted-foreground">
-              Leave empty to use the default iCloud CalDAV server
+              Leave empty for iCloud, or enter your CalDAV server URL (e.g., https://cloud.example.com/remote.php/dav for Nextcloud)
             </p>
           </div>
 

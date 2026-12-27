@@ -5,7 +5,6 @@ import { useDndMonitor, useDroppable, type DragMoveEvent } from "@dnd-kit/core";
 import {
   format,
   isSameDay,
-  setHours,
   addMinutes,
   differenceInMinutes,
   startOfDay,
@@ -17,9 +16,10 @@ import type {
   Task,
 } from "@open-sunsama/types";
 import { cn } from "@/lib/utils";
+import { declinedEventClass } from "@/lib/declined-event";
 import { useTasks } from "@/hooks/useTasks";
 import { useAuth } from "@/hooks/useAuth";
-import { DEFAULT_PLANNED_MINS, projectTaskStarts } from "@/lib/task-projection";
+import { projectedBlocks } from "@/lib/task-projection";
 import {
   useTimeBlocks,
   useCreateTimeBlock,
@@ -34,12 +34,27 @@ import {
 } from "@/hooks/useCalendars";
 import { TimeBlock, TimeBlockPreview } from "@/components/calendar/time-block";
 import { ExternalEvent } from "@/components/calendar/external-event";
+import {
+  WorkSessionBlock,
+  sessionsOnDay,
+  sessionLayoutItem,
+} from "@/components/calendar/work-session-block";
+import { useWorkSessions } from "@/hooks/useWorkSessions";
 import { CalendarEventDetailSheet } from "@/components/calendar/calendar-event-detail-sheet";
+import {
+  AddTaskModal,
+  prefetchAddTaskModal,
+} from "@/components/kanban/add-task-modal.lazy";
+import {
+  calendarEventTaskSeed,
+  type CalendarEventTaskSeed,
+} from "@/lib/calendar-event-task";
 import {
   layoutOverlappingItems,
   type LayoutResult,
 } from "@/components/calendar/event-layout";
 import { isCalendarReadOnlyForUi } from "@/lib/calendar-providers";
+import { eventSurface } from "@/lib/event-response";
 import { useDragToCreate } from "@/hooks/useDragToCreate";
 import {
   useCalendarDnd,
@@ -51,6 +66,7 @@ import {
   calculateTimeFromY,
   snapToInterval,
 } from "@/hooks/useCalendarDnd";
+import { formatHourLabel, timePattern } from "@/lib/time-format";
 
 const DEFAULT_LAYOUT: LayoutResult = { lane: 0, columnCount: 1 };
 
@@ -101,6 +117,7 @@ export function KanbanCalendarPanel({
   const fromDate = dayStart.toISOString();
   const toDate = dayEnd.toISOString();
   const { data: calendarEvents = [] } = useCalendarEvents(fromDate, toDate);
+  const { data: workSessions = [] } = useWorkSessions(fromDate, toDate);
 
   // For the read-only-calendar gating + recurring-event disclosure in
   // the detail sheet.
@@ -147,6 +164,19 @@ export function KanbanCalendarPanel({
       if (!next) {
         setTimeout(() => setSelectedExternalEvent(null), 200);
       }
+    },
+    []
+  );
+
+  const [taskFromEventOpen, setTaskFromEventOpen] = React.useState(false);
+  const [taskFromEventSeed, setTaskFromEventSeed] =
+    React.useState<CalendarEventTaskSeed | null>(null);
+
+  const handleCreateTaskFromEvent = React.useCallback(
+    (event: CalendarEvent) => {
+      setTaskFromEventSeed(calendarEventTaskSeed(event));
+      void prefetchAddTaskModal();
+      setTaskFromEventOpen(true);
     },
     []
   );
@@ -310,33 +340,19 @@ export function KanbanCalendarPanel({
   const workStartHour = user?.preferences?.workStartHour ?? 9;
   const workEndHour = user?.preferences?.workEndHour ?? 17;
   const { data: dayTasks = [] } = useTasks({ scheduledDate: dateString, limit: 200 });
-  const projected = React.useMemo(() => {
-    const open = dayTasks
-      .filter((t) => !t.completedAt)
-      .sort((a, b) => a.position - b.position);
-    const blocked = new Set(
-      dayBlocks.map((b) => b.taskId).filter((id): id is string => !!id)
-    );
-    const busy = [
-      ...dayBlocks.map((b) => ({ start: new Date(b.startTime), end: new Date(b.endTime) })),
-      ...calendarEvents
-        .filter((e) => !e.isAllDay && e.responseStatus !== "declined")
-        .map((e) => ({ start: new Date(e.startTime), end: new Date(e.endTime) })),
-    ];
-    const starts = projectTaskStarts({
-      day: date,
-      tasks: open,
-      blockedTaskIds: blocked,
-      busy,
-      workStartHour,
-    });
-    return open.flatMap((task) => {
-      const start = starts.get(task.id);
-      if (!start) return [];
-      const mins = task.estimatedMins || DEFAULT_PLANNED_MINS;
-      return [{ task, start, end: addMinutes(start, mins) }];
-    });
-  }, [dayTasks, dayBlocks, calendarEvents, date, workStartHour]);
+  const showProjectedTasks = user?.preferences?.showProjectedTasks ?? true;
+  const projected = React.useMemo(
+    () =>
+      projectedBlocks({
+        enabled: showProjectedTasks,
+        tasks: dayTasks,
+        blocks: dayBlocks,
+        events: calendarEvents,
+        day: date,
+        workStartHour,
+      }),
+    [showProjectedTasks, dayTasks, dayBlocks, calendarEvents, date, workStartHour]
+  );
 
   // Bucket the visible-range events into timed (drawn on the timeline)
   // and all-day (drawn in the banner above). Same shape as the main
@@ -388,9 +404,12 @@ export function KanbanCalendarPanel({
           end: en > dayEnd ? dayEnd : en,
         };
       }),
+      ...sessionsOnDay(workSessions, date).map((session) =>
+        sessionLayoutItem(session, date)
+      ),
     ];
     return layoutOverlappingItems(items);
-  }, [timedEvents, dayBlocks, dayStart, dayEnd]);
+  }, [timedEvents, dayBlocks, workSessions, date, dayStart, dayEnd]);
 
   // Auto-scroll to current time on mount and date change
   React.useEffect(() => {
@@ -553,9 +572,12 @@ export function KanbanCalendarPanel({
                   e.stopPropagation();
                   handleExternalEventClick(event);
                 }}
-                className="block w-full text-left rounded px-1.5 py-0.5 text-[11px] truncate hover:brightness-90 cursor-pointer"
+                className={cn(
+                  "block w-full text-left rounded px-1.5 py-0.5 text-[11px] truncate hover:brightness-90 cursor-pointer",
+                  declinedEventClass(event)
+                )}
                 style={{
-                  backgroundColor: hexToRgba(color, 0.15),
+                  ...eventSurface(event, color, hexToRgba(color, 0.15)),
                   borderLeft: `2px solid ${hexToRgba(color, 0.6)}`,
                 }}
                 title={event.title}
@@ -582,7 +604,7 @@ export function KanbanCalendarPanel({
                 style={{ height: HOUR_HEIGHT }}
               >
                 <span className="absolute -top-2 right-1 text-[10px] text-muted-foreground/70">
-                  {format(setHours(date, hour), "ha").toLowerCase()}
+                  {formatHourLabel(hour)}
                 </span>
               </div>
             ))}
@@ -648,7 +670,7 @@ export function KanbanCalendarPanel({
                     if (!justEndedDrag) onViewTask?.(task.id);
                   }}
                   onMouseDown={(e) => startProjectedDrag(task, start, end, e)}
-                  title={`${task.title} · projected ${format(start, "h:mm a")}`}
+                  title={`${task.title} · projected ${format(start, timePattern())}`}
                   className="absolute left-1 right-2 z-10 overflow-hidden rounded border border-dotted border-primary/50 bg-primary/[0.04] px-1.5 text-left text-[11px] leading-4 text-primary transition-colors hover:bg-primary/[0.09]"
                   style={{
                     opacity: dragState?.blockId === `projected:${task.id}` ? 0.4 : 1,
@@ -727,6 +749,18 @@ export function KanbanCalendarPanel({
               />
             ))}
 
+            {/* Actual time worked, next to the planned blocks */}
+            {sessionsOnDay(workSessions, date).map((session) => (
+              <WorkSessionBlock
+                key={session.id}
+                session={session}
+                displayDate={date}
+                blocks={timeBlocks}
+                layout={itemLayouts.get(`session:${session.id}`) ?? DEFAULT_LAYOUT}
+                onClick={() => onViewTask?.(session.taskId)}
+              />
+            ))}
+
             {/* Where a board card will land */}
             {cardPreview && (
               <TimeBlockPreview
@@ -787,6 +821,7 @@ export function KanbanCalendarPanel({
         event={selectedExternalEvent}
         open={externalEventSheetOpen}
         onOpenChange={handleExternalEventSheetOpenChange}
+        onCreateTask={handleCreateTaskFromEvent}
         rangeFrom={fromDate}
         rangeTo={toDate}
         calendarReadOnly={
@@ -800,6 +835,16 @@ export function KanbanCalendarPanel({
             ? calendarProviderById.get(selectedExternalEvent.calendarId)
             : undefined
         }
+      />
+
+      <AddTaskModal
+        open={taskFromEventOpen}
+        onOpenChange={(next) => {
+          setTaskFromEventOpen(next);
+          if (!next) setTaskFromEventSeed(null);
+        }}
+        scheduledDate={taskFromEventSeed?.scheduledDate}
+        initialTitle={taskFromEventSeed?.title}
       />
     </div>
   );

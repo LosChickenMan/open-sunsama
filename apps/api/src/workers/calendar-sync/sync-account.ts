@@ -134,7 +134,7 @@ export async function processSyncAccount(
       }
     }
 
-    // Delete removed events (per-calendar scoped)
+    // Delete removed events and reconcile any full-window resyncs
     await deleteRemovedEvents(userId, result.perCalendar, syncOptions);
 
     // Upsert synced events (each event attributed to its source calendar)

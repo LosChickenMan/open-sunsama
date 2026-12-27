@@ -12,9 +12,11 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
+  Switch,
   Label,
 } from "@/components/ui";
 import { useAuth } from "@/hooks/useAuth";
+import { formatHourLabel } from "@/lib/time-format";
 import { toast } from "@/hooks/use-toast";
 import {
   useCalendarAccounts,
@@ -29,13 +31,6 @@ import { ICloudConnectDialog } from "./icloud-connect-dialog";
 import { GoogleIcon, OutlookIcon, ICloudIcon } from "./calendar-provider-icons";
 import { AccountCard } from "./calendar-account-card";
 import { RemoveAccountDialog } from "./remove-account-dialog";
-
-function formatHour(hour: number): string {
-  if (hour === 0) return "12:00 AM";
-  if (hour === 12) return "12:00 PM";
-  if (hour < 12) return `${hour}:00 AM`;
-  return `${hour - 12}:00 PM`;
-}
 
 function WorkingHoursCard() {
   const { user, updateUser } = useAuth();
@@ -102,7 +97,7 @@ function WorkingHoursCard() {
               <SelectContent>
                 {Array.from({ length: 24 }, (_, i) => (
                   <SelectItem key={i} value={String(i)}>
-                    {formatHour(i)}
+                    {formatHourLabel(i, "full")}
                   </SelectItem>
                 ))}
               </SelectContent>
@@ -118,12 +113,107 @@ function WorkingHoursCard() {
               <SelectContent>
                 {Array.from({ length: 24 }, (_, i) => (
                   <SelectItem key={i} value={String(i)}>
-                    {formatHour(i)}
+                    {formatHourLabel(i, "full")}
                   </SelectItem>
                 ))}
               </SelectContent>
             </Select>
           </div>
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+function CalendarDisplayCard() {
+  const { user, updateUser } = useAuth();
+  const [isSaving, setIsSaving] = React.useState(false);
+
+  const showDeclinedEvents = user?.preferences?.showDeclinedEvents ?? true;
+  const showProjectedTasks = user?.preferences?.showProjectedTasks ?? true;
+  const showActualTime = user?.preferences?.showActualTime ?? true;
+
+  const savePreference = async (
+    key: "showDeclinedEvents" | "showProjectedTasks" | "showActualTime",
+    checked: boolean,
+    toastTitle: string
+  ) => {
+    setIsSaving(true);
+    await updateUser({
+      preferences: {
+        ...(user?.preferences ?? { themeMode: "system" as const, colorTheme: "default", fontFamily: "geist" }),
+        [key]: checked,
+      },
+    });
+    setIsSaving(false);
+    toast({ title: toastTitle });
+  };
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Calendar Display</CardTitle>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        <div className="flex items-center justify-between gap-4">
+          <div className="space-y-0.5">
+            <Label htmlFor="show-declined-events">Show declined events</Label>
+            <p className="text-sm text-muted-foreground">
+              Keep meetings you declined on your calendar, faded and struck through
+            </p>
+          </div>
+          <Switch
+            id="show-declined-events"
+            checked={showDeclinedEvents}
+            onCheckedChange={(checked) =>
+              savePreference(
+                "showDeclinedEvents",
+                checked,
+                checked ? "Declined events shown" : "Declined events hidden"
+              )
+            }
+            disabled={isSaving}
+          />
+        </div>
+        <div className="flex items-center justify-between gap-4">
+          <div className="space-y-0.5">
+            <Label htmlFor="show-projected-tasks">Show projected tasks</Label>
+            <p className="text-sm text-muted-foreground">
+              Draw dotted blocks on the board's calendar for tasks with no time block yet
+            </p>
+          </div>
+          <Switch
+            id="show-projected-tasks"
+            checked={showProjectedTasks}
+            onCheckedChange={(checked) =>
+              savePreference(
+                "showProjectedTasks",
+                checked,
+                checked ? "Projected tasks shown" : "Projected tasks hidden"
+              )
+            }
+            disabled={isSaving}
+          />
+        </div>
+        <div className="flex items-center justify-between gap-4">
+          <div className="space-y-0.5">
+            <Label htmlFor="show-actual-time">Show actual time on calendar</Label>
+            <p className="text-sm text-muted-foreground">
+              Show when you worked on tasks, from their timers, next to your planned time blocks
+            </p>
+          </div>
+          <Switch
+            id="show-actual-time"
+            checked={showActualTime}
+            onCheckedChange={(checked) =>
+              savePreference(
+                "showActualTime",
+                checked,
+                checked ? "Actual time shown" : "Actual time hidden"
+              )
+            }
+            disabled={isSaving}
+          />
         </div>
       </CardContent>
     </Card>
@@ -210,8 +300,9 @@ export function CalendarSettings() {
   }
 
   return (
-    <>
+    <div className="space-y-4">
       <WorkingHoursCard />
+      <CalendarDisplayCard />
       <Card>
         <CardHeader>
           <CardTitle>Calendar Integration</CardTitle>
@@ -250,7 +341,7 @@ export function CalendarSettings() {
             </Button>
             <Button variant="outline" onClick={() => setICloudDialogOpen(true)}>
               <ICloudIcon className="mr-2 h-4 w-4" />
-              Add iCloud
+              Add iCloud / CalDAV
             </Button>
           </div>
 
@@ -307,6 +398,6 @@ export function CalendarSettings() {
         onConfirm={handleRemoveAccount}
         isLoading={disconnectMutation.isPending}
       />
-    </>
+    </div>
   );
 }

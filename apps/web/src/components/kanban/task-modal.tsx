@@ -250,6 +250,8 @@ export function TaskModal({
       // Space to toggle timer (same as focus mode)
       if (
         (e.key === " " || e.code === "Space") &&
+        !e.defaultPrevented &&
+        !(e.target instanceof Element && e.target.closest("button")) &&
         !e.repeat &&
         !e.shiftKey &&
         !e.ctrlKey &&
@@ -563,6 +565,9 @@ export function TaskModal({
       notes: renderTask.notes ?? undefined,
       priority: renderTask.priority,
       estimatedMins: renderTask.estimatedMins ?? undefined,
+      startDate: renderTask.scheduledDate ?? config.startDate,
+      sourceTaskId:
+        !isCompose && renderTask.id !== "draft" ? renderTask.id : undefined,
     });
   };
 
@@ -963,6 +968,11 @@ export function TaskModal({
           <BottomSheetContent
             onDismiss={() => handleOpenChange(false)}
             aria-describedby={undefined}
+            onEscapeKeyDown={(event) => {
+              if (event.target instanceof HTMLElement && event.target.dataset.escapeLocal === "true") {
+                event.preventDefault();
+              }
+            }}
             onOpenAutoFocus={(e) => {
               e.preventDefault();
               if (isCompose) titleRef.current?.focus({ preventScroll: true });
@@ -1002,6 +1012,7 @@ export function TaskModal({
               notes: renderTask.notes ?? undefined,
               priority: renderTask.priority,
               estimatedMins: renderTask.estimatedMins ?? undefined,
+              startDate: renderTask.scheduledDate ?? undefined,
             }}
             onSave={handleRepeatSave}
             open={repeatDialogOpen}

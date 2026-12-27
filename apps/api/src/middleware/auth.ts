@@ -208,14 +208,17 @@ export async function authenticateRequest(
  */
 const OAUTH_ROUTE_SCOPES: Array<{ path: RegExp; read: string; write: string | null }> = [
   { path: /^\/tasks(\/|$)/, read: 'tasks:read', write: 'tasks:write' },
+  { path: /^\/projects(\/|$)/, read: 'tasks:read', write: 'tasks:write' },
   { path: /^\/time-blocks(\/|$)/, read: 'time-blocks:read', write: 'time-blocks:write' },
   { path: /^\/ideas(\/|$)/, read: 'ideas:read', write: 'ideas:write' },
   { path: /^\/auth\/me$/, read: 'user:read', write: 'user:write' },
   // Synced calendar events are read-only over MCP: no write scope exists.
   { path: /^\/calendar-events\/?$/, read: 'calendar:read', write: null },
+  // Timer history, read by get_schedule_for_day.
+  { path: /^\/work-sessions\/?$/, read: 'tasks:read', write: null },
 ];
 
-function assertOAuthRouteAllowed(method: string, path: string, scopes: string[]): void {
+export function assertOAuthRouteAllowed(method: string, path: string, scopes: string[]): void {
   const rule = OAUTH_ROUTE_SCOPES.find((r) => r.path.test(path));
   if (!rule) {
     throw new AuthorizationError('This connector token can only be used through the MCP server');
