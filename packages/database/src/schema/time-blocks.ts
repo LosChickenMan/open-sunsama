@@ -1,9 +1,10 @@
-import { pgTable, uuid, varchar, timestamp, integer, date, index } from 'drizzle-orm/pg-core';
+import { pgTable, uuid, varchar, timestamp, integer, date, index, text, boolean } from 'drizzle-orm/pg-core';
 import { relations } from 'drizzle-orm';
 import { createInsertSchema, createSelectSchema } from 'drizzle-zod';
 import { z } from 'zod';
 import { users } from './users';
 import { tasks } from './tasks';
+import { calendars } from './calendars';
 
 export const timeBlocks = pgTable(
   'time_blocks',
@@ -21,6 +22,16 @@ export const timeBlocks = pgTable(
     durationMins: integer('duration_mins').notNull(),
     color: varchar('color', { length: 7 }).default('#3B82F6'), // Hex color
     position: integer('position').notNull().default(0),
+
+    // Mapping to the corresponding exported CalDAV event.
+    caldavCalendarId: uuid('caldav_calendar_id')
+      .references(() => calendars.id, { onDelete: 'set null' }),
+    caldavEventUid: varchar('caldav_event_uid', { length: 500 }),
+    caldavEventUrl: varchar('caldav_event_url', { length: 1000 }),
+    caldavEventEtag: varchar('caldav_event_etag', { length: 255 }),
+    caldavSyncedAt: timestamp('caldav_synced_at'),
+    caldavSyncError: text('caldav_sync_error'),
+    caldavDeletePending: boolean('caldav_delete_pending').notNull().default(false),
     createdAt: timestamp('created_at').defaultNow().notNull(),
     updatedAt: timestamp('updated_at').defaultNow().notNull(),
   },
@@ -31,6 +42,7 @@ export const timeBlocks = pgTable(
     // modal's "all blocks for this task" lookup.
     userDateIdx: index('time_blocks_user_date_idx').on(table.userId, table.date),
     taskIdIdx: index('time_blocks_task_id_idx').on(table.taskId),
+    caldavEventUidIdx: index('time_blocks_caldav_event_uid_idx').on(table.caldavEventUid),
   })
 );
 

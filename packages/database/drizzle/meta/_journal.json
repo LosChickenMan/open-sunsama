@@ -29,6 +29,27 @@
       "when": 1790637581279,
       "tag": "0003_futuristic_mimic",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1793340444463,
+      "tag": "0004_left_stryfe",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1793342678152,
+      "tag": "0005_many_viper",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1798271581300,
+      "tag": "0006_lumpy_northstar",
+      "breakpoints": true
     }
   ]
 }

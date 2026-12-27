@@ -257,3 +257,6 @@ export type {
 
 // Re-export relation helpers for query building
 export { relations } from "drizzle-orm";
+
+export { taskReminderSync } from "./task-reminder-sync";
+export type { TaskReminderSync, NewTaskReminderSync } from "./task-reminder-sync";

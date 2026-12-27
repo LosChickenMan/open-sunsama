@@ -1,0 +1,1 @@
+ALTER TABLE "time_blocks" ADD COLUMN "caldav_delete_pending" boolean DEFAULT false NOT NULL;

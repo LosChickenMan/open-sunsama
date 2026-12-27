@@ -70,7 +70,7 @@ export const calendarAccountsRelations = relations(calendarAccounts, ({ one, man
 export const insertCalendarAccountSchema = createInsertSchema(calendarAccounts, {
   provider: z.enum(CALENDAR_PROVIDERS),
   providerAccountId: z.string().min(1).max(255),
-  email: z.email({ error: 'Invalid email address' }).max(255),
+  email: z.string().trim().min(1, { error: 'CalDAV username is required' }).max(255),
   accessTokenEncrypted: z.string().optional(),
   refreshTokenEncrypted: z.string().optional(),
   tokenExpiresAt: z.date().optional(),
